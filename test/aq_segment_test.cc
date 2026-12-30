@@ -214,12 +214,69 @@ TEST_P(AqSegmentTest, TestNoMisMatchExtDeltaQ) {
   ASSERT_NO_FATAL_FAILURE(RunLoop(&video));
 }
 
+// Each 16x16 block keeps its contrast but gets new stripes in every frame. This
+// gives a stable segment map and intra coded regions in inter frames.
+class StripedBlocksVideoSource : public ::libavm_test::DummyVideoSource {
+ public:
+  StripedBlocksVideoSource() {
+    SetSize(64, 64);
+    set_limit(5);
+  }
+
+ protected:
+  void FillFrame() override {
+    memset(img_->img_data, 128, raw_sz_);
+    uint8_t *const y_plane = img_->planes[AVM_PLANE_Y];
+    const int stride = img_->stride[AVM_PLANE_Y];
+    const int frame = static_cast<int>(frame_);
+    for (int row = 0; row < 64; ++row) {
+      for (int col = 0; col < 64; ++col) {
+        const int block = (row / 16) * 4 + col / 16;
+        const int contrast = 4 << (block % 5);
+        const int dx = (block * 5 + frame * 3) % 9;
+        const int dy = (block * 3 + frame * 7) % 9;
+        const bool bright = ((row * dy + col * dx) >> 2) & 1;
+        y_plane[row * stride + col] =
+            static_cast<uint8_t>(bright ? 128 + contrast : 128 - contrast);
+      }
+    }
+  }
+};
+
+class AqSegmentTestExtendedSdp : public AqSegmentTest {
+ protected:
+  void PreEncodeFrameHook(::libavm_test::VideoSource *video,
+                          ::libavm_test::Encoder *encoder) override {
+    AqSegmentTest::PreEncodeFrameHook(video, encoder);
+    if (video->frame() == 0) {
+      encoder->Control(AVME_SET_QP, 48);
+      encoder->Control(AV2E_SET_MIN_PARTITION_SIZE, 16);
+      encoder->SetOption("enable-sdp", "1");
+      encoder->SetOption("enable-extended-sdp", "1");
+    }
+  }
+};
+
+// Validate that temporal segment id prediction matches the decoder when inter
+// frames have blocks with separate luma and chroma partitioning.
+TEST_P(AqSegmentTestExtendedSdp, TestNoMisMatch) {
+  aq_mode_ = GET_PARAM(3);
+  deltaq_mode_ = 0;
+  cfg_.rc_end_usage = AVM_Q;
+  cfg_.g_lag_in_frames = 5;
+  StripedBlocksVideoSource video;
+  ASSERT_NO_FATAL_FAILURE(RunLoop(&video));
+}
+
 AV2_INSTANTIATE_TEST_SUITE(AqSegmentTest,
                            ::testing::Values(::libavm_test::kOnePassGood),
                            ::testing::Values(6), ::testing::Range(0, 4));
 AV2_INSTANTIATE_TEST_SUITE(AqSegmentTestLarge,
                            ::testing::Values(::libavm_test::kOnePassGood),
                            ::testing::Values(4), ::testing::Range(0, 4));
+AV2_INSTANTIATE_TEST_SUITE(AqSegmentTestExtendedSdp,
+                           ::testing::Values(::libavm_test::kOnePassGood),
+                           ::testing::Values(2), ::testing::Values(1));
 AV2_INSTANTIATE_TEST_SUITE(AqSegmentTestRt,
                            ::testing::Values(::libavm_test::kOnePassGood),
                            ::testing::Range(7, 11), ::testing::Range(0, 4));

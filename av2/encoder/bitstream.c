@@ -1801,6 +1801,22 @@ static AVM_INLINE void pack_inter_mode_mvs(AV2_COMP *cpi, avm_writer *w) {
   if (xd->tree_type != CHROMA_PART)
     write_inter_segment_id(cpi, w, seg, segp, skip, 0);
 
+  // Luma-only blocks have a separate mode info per unit. Update all of them for
+  // the contexts of later blocks, as the decoder does.
+  if (seg->enabled && seg->update_map && seg->temporal_update &&
+      xd->tree_type == LUMA_PART) {
+    const int xmis =
+        AVMMIN(cm->mi_params.mi_cols - xd->mi_col, mi_size_wide[bsize]);
+    const int ymis =
+        AVMMIN(cm->mi_params.mi_rows - xd->mi_row, mi_size_high[bsize]);
+    for (int y = 0; y < ymis; ++y) {
+      for (int x_idx = 0; x_idx < xmis; ++x_idx) {
+        xd->mi[y * xd->mi_stride + x_idx]->seg_id_predicted =
+            mbmi->seg_id_predicted;
+      }
+    }
+  }
+
   // check BRU inter prediction motion vector
   if (is_inter && !bru_is_valid_inter(cm, xd)) {
     avm_internal_error(&cm->error, AVM_CODEC_ERROR,
